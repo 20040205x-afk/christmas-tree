@@ -58,7 +58,6 @@
   #dots i{width:6px;height:6px;border-radius:50%;background:#eac18955;transition:.3s}
   #dots i.on{background:#ffe2a8;box-shadow:0 0 8px #ffd27a}
   #cardBack{position:absolute;top:calc(4% + env(safe-area-inset-top));left:4%;z-index:4;padding:7px 14px;font-size:13px}
-  #makeOwn{position:absolute;bottom:calc(5% + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:4;font-size:12px;padding:7px 16px;opacity:.85}
   #lightbox{position:fixed;inset:0;z-index:5;background:#000c;display:none;align-items:center;justify-content:center;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
   #lightbox.open{display:flex}
   #lightbox img{max-width:92vw;max-height:86vh;border-radius:10px;box-shadow:0 8px 50px #000}
@@ -107,7 +106,6 @@
   <button id="cardBack">✕ 返回</button>
   <div id="cardText"><div id="cardTextLines"></div><div id="cardFrom"></div></div>
   <div id="photoStage"><img id="cardPhoto" alt="回忆照片"><div id="dots"></div></div>
-  <button id="makeOwn">我也要做一张</button>
 </div>
 <div id="lightbox"><img id="lightboxImg" alt=""></div>
 <div id="toast"></div>
@@ -633,6 +631,187 @@
     };
   })();
 
+  /* ---------------- 树周浮尘（萤火星光） ---------------- */
+  const motes = (() => {
+    const N = 70;
+    const seeds = new Float32Array(N * 4);
+    for (let i = 0; i < N; i++) {
+      seeds.set([random(), 1.0 + random() * 2.6, 0.06 + random() * 0.22, 0.3 + random() * 5.4], i * 4);
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.BufferAttribute(new Float32Array(N * 3), 3));
+    g.setAttribute('seed', new T.BufferAttribute(seeds, 4));
+    const uniforms = { t: { value: 0 } };
+    const mat = new T.ShaderMaterial({
+      uniforms, transparent: true, depthWrite: false, blending: T.AdditiveBlending,
+      vertexShader: `
+  attribute vec4 seed;
+  uniform float t;
+  varying float tw;
+  void main(){
+    float a = seed.x*6.2831853 + t*seed.z;
+    float r = seed.y*(0.82+0.18*sin(t*0.6+seed.x*19.));
+    vec3 p = vec3(r*cos(a), seed.w + 0.55*sin(t*seed.z*2.1 + seed.x*37.), r*sin(a));
+    vec4 mv = modelViewMatrix*vec4(p,1.);
+    gl_Position = projectionMatrix*mv;
+    tw = 0.3+0.7*pow(0.5+0.5*sin(t*2.6+seed.x*97.),3.);
+    gl_PointSize = (2.0+3.2*seed.x*seed.x)*tw*1.5;
+  }`,
+      fragmentShader: `
+  varying float tw;
+  void main(){vec2 d=gl_PointCoord-.5;float g=exp(-9.*dot(d,d));gl_FragColor=vec4(vec3(1.,.86,.58)*tw*1.1,g*tw*0.9);}`,
+    });
+    const points = new T.Points(g, mat);
+    points.frustumCulled = false;
+    points.renderOrder = 10;
+    scene.add(points);
+    return { tick: (t) => { uniforms.t.value = t; } };
+  })();
+
+  /* ---------------- 流星（划过夜空） ---------------- */
+  const comets = (() => {
+    const N = 56;
+    const tails = new Float32Array(N), jitter = new Float32Array(N);
+    for (let i = 0; i < N; i++) { tails[i] = i / (N - 1); jitter[i] = random() * 2 - 1; }
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.BufferAttribute(new Float32Array(N * 3), 3));
+    g.setAttribute('tail', new T.BufferAttribute(tails, 1));
+    g.setAttribute('jitter', new T.BufferAttribute(jitter, 1));
+    const uniforms = {
+      head: { value: new T.Vector2() }, dir: { value: new T.Vector2(1, 0) },
+      len: { value: 0.5 }, alpha: { value: 0 }, aspect: { value: 1 }, scale: { value: 1 },
+    };
+    const mat = new T.ShaderMaterial({
+      uniforms, transparent: true, depthTest: false, depthWrite: false, blending: T.AdditiveBlending,
+      vertexShader: `
+  attribute float tail; attribute float jitter;
+  uniform vec2 head, dir; uniform float len, alpha, aspect, scale;
+  varying float b;
+  void main(){
+    vec2 p = head - dir*tail*len;
+    p.y += jitter*0.022*tail;
+    p.x /= max(aspect, .76);
+    gl_Position = vec4(p, 0., 1.);
+    b = exp(-4.0*tail) * alpha;
+    gl_PointSize = (6.5*(1.-tail)+1.4) * alpha * 2.0 * scale;
+  }`,
+      fragmentShader: `
+  varying float b;
+  void main(){vec2 d=gl_PointCoord-.5;gl_FragColor=vec4(vec3(1.,.95,.82)*b*1.5, exp(-11.*dot(d,d))*b);}`,
+    });
+    const points = new T.Points(g, mat);
+    points.frustumCulled = false;
+    points.renderOrder = 12;
+    camera.add(points);
+    let t0 = -99, dur = 2.0, next = 3.5, span = 2.5;
+    const origin = new T.Vector2(), dir = new T.Vector2();
+    return {
+      launch(now) {
+        const x0 = -1.15, y0 = 0.45 + random() * 0.32;
+        const x1 = 1.15, y1 = 0.02 + random() * 0.4;
+        origin.set(x0, y0);
+        dir.set(x1 - x0, y1 - y0).normalize();
+        span = 2.2 + random() * 0.5;
+        t0 = now;
+      },
+      tick(now) {
+        if (now > next) { comets.launch(now); next = now + 6 + random() * 9; }
+        const u = (now - t0) / dur;
+        if (u >= 0 && u <= 1) {
+          uniforms.head.value.copy(origin).addScaledVector(dir, u * span);
+          uniforms.dir.value.copy(dir);
+          uniforms.len.value = span * 0.5;
+          uniforms.alpha.value = Math.sin(PI * u) * 0.95;
+          uniforms.aspect.value = camera.aspect;
+          uniforms.scale.value = clamp(1400 / canvas.width, 0.9, 1.6);
+        } else {
+          uniforms.alpha.value = 0;
+        }
+      },
+      state: () => ({ t0, dur, next, alpha: uniforms.alpha.value, headX: uniforms.head.value.x, headY: uniforms.head.value.y }),
+    };
+  })();
+
+  /* ---------------- 许愿星（从树顶升起飞向夜空） ---------------- */
+  const wishStar = (() => {
+    const N = 34;
+    const pos = new Float32Array(N * 3), col = new Float32Array(N * 3), sz = new Float32Array(N);
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.BufferAttribute(pos, 3));
+    g.setAttribute('color', new T.BufferAttribute(col, 3));
+    g.setAttribute('size', new T.BufferAttribute(sz, 1));
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 64;
+    const ctx = cv.getContext('2d');
+    const gr = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.25, 'rgba(255,235,180,0.9)');
+    gr.addColorStop(1, 'rgba(255,210,120,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, 64, 64);
+    const mat = new T.ShaderMaterial({
+      uniforms: { map: { value: new T.CanvasTexture(cv) }, scale: { value: 1 } },
+      transparent: true, depthTest: false, depthWrite: false, blending: T.AdditiveBlending,
+      vertexShader: `
+  attribute float size; attribute vec3 color;
+  uniform float scale;
+  varying vec3 v;
+  void main(){
+    gl_Position = vec4(position.xy, 0., 1.);
+    gl_PointSize = size * scale;
+    v = color;
+  }`,
+      fragmentShader: `
+  uniform sampler2D map;
+  varying vec3 v;
+  void main(){ gl_FragColor = vec4(v, 1.) * texture2D(map, gl_PointCoord); }`,
+    });
+    const points = new T.Points(g, mat);
+    points.frustumCulled = false;
+    points.renderOrder = 9;
+    points.visible = false;
+    camera.add(points);
+    const history = [];
+    const base = new T.Vector3();
+    let t0 = -99, dur = 4.2, next = 9;
+    return {
+      tick(now) {
+        if (now > next) { t0 = now; next = now + 11 + random() * 7; }
+        const u = (now - t0) / dur;
+        if (u < 0 || u > 1.15) { history.length = 0; points.visible = false; return; }
+        camera.updateMatrixWorld();
+        base.set(0, 5.5, 0).project(camera);
+        if (base.z > 1) { points.visible = false; return; }
+        points.visible = true;
+        const uu = Math.min(u, 1);
+        const fade = u > 1 ? 1 - smooth((u - 1) / 0.15, 0, 1) : 1;
+        const dx = Math.sin(uu * Math.PI * 0.5) * 0.42 * Math.min(camera.aspect, 1.2);
+        const dy = 0.38 * Math.pow(uu, 0.75);
+        const hx = (base.x + dx) / Math.max(camera.aspect, 0.76);
+        const hy = base.y + dy;
+        history.unshift([hx, hy]);
+        if (history.length > N) history.pop();
+        for (let i = 0; i < N; i++) {
+          const h = history[i] || history[history.length - 1];
+          pos[i * 3] = h[0];
+          pos[i * 3 + 1] = h[1];
+          pos[i * 3 + 2] = 0;
+          const f = i / N;
+          const bright = (1 - f) * (i === 0 ? 2.0 : 1.1) * fade;
+          col[i * 3] = 1.0 * bright;
+          col[i * 3 + 1] = 0.87 * bright;
+          col[i * 3 + 2] = 0.56 * bright;
+          sz[i] = i === 0 ? 14 : 10 * (1 - f) + 2.5;
+        }
+        g.attributes.position.needsUpdate = true;
+        g.attributes.color.needsUpdate = true;
+        g.attributes.size.needsUpdate = true;
+        mat.uniforms.scale.value = clamp(1400 / canvas.width, 0.9, 1.6);
+      },
+      state: () => ({ t0, next, visible: points.visible, baseY: base.y, baseX: base.x, head: history[0] || null }),
+    };
+  })();
+
   /* ---------------- 交互：旋转 / 缩放 / 点按 ---------------- */
   const cam = { yaw: 0, pitch: 0.12, zoom: 1 };
   const pointers = new Map();
@@ -857,10 +1036,6 @@
     $('lightbox').classList.add('open');
   });
   $('lightbox').addEventListener('click', () => $('lightbox').classList.remove('open'));
-  $('makeOwn').addEventListener('click', () => {
-    location.hash = '';
-    location.reload();
-  });
 
   /* ---------------- 预览 / 保存 / 复制 ---------------- */
   const preview = () => {
@@ -948,6 +1123,9 @@
     gndUniforms.t.value = t;
     skyUniforms.t.value = t;
     star.tick(spin);
+    motes.tick(t);
+    comets.tick(t);
+    wishStar.tick(t);
     fireworks.tick(dt);
     cardTick();
     renderer.render(scene, camera);
@@ -967,7 +1145,6 @@
 
   /* ---------------- 启动：若 URL / 文件自带贺卡则直接进入播放 ---------------- */
   const initialGift = hashGift() || docGift;
-  const hasHash = !!hashGift();
   if (initialGift) {
     $('inTo').value = initialGift.to;
     $('inMsg').value = initialGift.message;
@@ -976,7 +1153,6 @@
     for (const b64 of initialGift.photos) photos.push({ b64, thumb: 'data:image/jpeg;base64,' + b64 });
     renderGrid();
     $('msgCount').textContent = `${initialGift.message.split('\n').length} 行 · ${[...initialGift.message].length} 字`;
-    if (!hasHash) $('makeOwn').style.display = 'none';
     enterCard(initialGift);
     $('loading').textContent = '正在点亮星尘…';
   }
@@ -986,6 +1162,10 @@
     enterCard,
     exitCard,
     photos,
+    comet: () => comets.launch(t),
+    cometInfo: () => ({ t, ...comets.state() }),
+    wishInfo: () => ({ t, ...wishStar.state() }),
+    info: () => ({ points: renderer.info.render.points, calls: renderer.info.render.calls }),
     state: () => ({
       t, paused,
       cardActive: !!cardState,
