@@ -46,11 +46,6 @@
   body.card-mode #cardLayer{display:block}
   body.card-mode :is(header,#bar,#hint,#cleanBtn,#sheet){display:none!important}
   #cardLayer>*{pointer-events:auto}
-  #cardText{position:absolute;top:19%;left:50%;transform:translateX(-50%);width:90%;max-width:560px;text-align:center;font-family:Georgia,"Songti SC","Noto Serif CJK SC","STSong",serif;color:#ffedbd;font-size:clamp(19px,5.6vw,30px);line-height:1.9;letter-spacing:.12em;text-shadow:0 0 14px #ffbc64aa,0 2px 6px #000;white-space:pre-line}
-  #cardText .line{display:block;opacity:0;transform:translateY(12px);transition:opacity 1.1s ease,transform 1.1s ease}
-  #cardText .line.on{opacity:1;transform:none}
-  #cardFrom{margin-top:.8em;font-size:.62em;color:#ffe2b0cc;opacity:0;transition:opacity 1.4s}
-  #cardFrom.on{opacity:1}
   #photoStage{position:absolute;top:63%;left:50%;transform:translate(-50%,-50%);text-align:center;display:none}
   #photoStage.show{display:block}
   #cardPhoto{width:min(66vw,360px);height:min(50vh,280px);object-fit:contain;border:1px solid #eac18977;border-radius:14px;box-shadow:0 10px 40px #000c;background:#07112480;opacity:0;transition:opacity .8s;pointer-events:auto;cursor:pointer}
@@ -70,12 +65,10 @@
     #sheet{left:auto;right:4%;top:5%;bottom:5%;width:330px;max-height:none;border-radius:18px;transform:translateX(130%)}
     #sheet.open{transform:none}
     #bar{bottom:4%}
-    #cardText{top:22%}
     #photoStage{top:64%}
   }
   @media (max-width:600px){
     header h1{font-size:23px}
-    #cardText{top:20%}
   }
 </style>
 </head>
@@ -104,7 +97,6 @@
 </div>
 <div id="cardLayer">
   <button id="cardBack">✕ 返回</button>
-  <div id="cardText"><div id="cardTextLines"></div><div id="cardFrom"></div></div>
   <div id="photoStage"><img id="cardPhoto" alt="回忆照片"><div id="dots"></div></div>
 </div>
 <div id="lightbox"><img id="lightboxImg" alt=""></div>
@@ -232,32 +224,39 @@
   sky.renderOrder = -100;
   scene.add(sky);
 
-  /* 地面辉光 */
-  const gndUniforms = { t: { value: 0 } };
-  const gnd = new T.Mesh(
-    new T.PlaneGeometry(7.5, 7.5),
+  /* 湖面（波光 + 金色倒影，源自原版 lake） */
+  const lakeUniforms = { time: { value: 0 } };
+  const lake = new T.Mesh(
+    new T.PlaneGeometry(42, 42),
     new T.ShaderMaterial({
-      uniforms: gndUniforms,
       transparent: true,
       depthWrite: false,
       blending: T.AdditiveBlending,
-      vertexShader: `varying vec2 p;void main(){p=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      uniforms: lakeUniforms,
+      vertexShader: `varying vec2 w;void main(){vec4 p=modelMatrix*vec4(position,1.0);w=p.xz;gl_Position=projectionMatrix*viewMatrix*p;}`,
       fragmentShader: `
-  varying vec2 p; uniform float t;
+  uniform float time;varying vec2 w;
   void main(){
-    float r=length(p)/3.75;
-    float glow=exp(-r*r*3.0);
-    vec3 col=vec3(.05,.10,.22)*glow+vec3(.16,.12,.05)*glow*exp(-r*5.);
-    col+=vec3(.04,.13,.19)*exp(-pow((r-.92)*2.6,2.))*(.6+.4*sin(t*.8));
-    gl_FragColor=vec4(col,glow*(1.-smoothstep(.9,1.6,r)));
+   float k=6.2831853/26.0;
+   float x=w.x,z=w.y,r=length(w);
+   float wave=sin(z*69.+sin(x*3.2+time*k*6.)*3.+time*k*7.)*.51+sin(123.*z-2.*x+time*k*9.)*.31+.18*sin(z*259.+x*9.);
+   float f=exp(-r*.48)*smoothstep(-1.8,.25,z);
+   float gold=f*exp(-abs(x+.38*wave)*1.7);
+   float shim=smoothstep(.21,.93,wave);
+   vec3 c=vec3(.002,.02,.075)*f+vec3(.09,.71,.55)*gold*(.025+shim*.62);
+   float hh=fract(sin(floor(x*8.)*12.9898+floor(z*78.)*78.233)*43758.5453);
+   c+=vec3(1.,.75,.36)*gold*step(.93,hh)*(.4+shim*3.);
+   c+=vec3(.08,.32,.58)*exp(-80.*abs(r-2.12-.025*wave))*.065;
+   float release=smoothstep(6.18,6.52,time)*(1.-smoothstep(13.42,15.85,time));
+   c+=release*vec3(1.,.54,.19)*exp(-r*r*.47)*(.48+.27*wave+step(.89,hh)*1.15);
+   gl_FragColor=vec4(c,1.0);
   }`,
     }),
   );
-  gnd.rotation.x = -PI / 2;
-  gnd.position.y = 0.02;
-  gnd.renderOrder = -40;
-  gnd.frustumCulled = false;
-  scene.add(gnd);
+  lake.rotation.x = -PI / 2;
+  lake.position.y = -0.22;
+  lake.frustumCulled = false;
+  scene.add(lake);
 
   /* ---------------- 粒子树 ---------------- */
   const TREE_VS = `
@@ -732,83 +731,521 @@
     };
   })();
 
-  /* ---------------- 许愿星（从树顶升起飞向夜空） ---------------- */
-  const wishStar = (() => {
-    const N = 34;
-    const pos = new Float32Array(N * 3), col = new Float32Array(N * 3), sz = new Float32Array(N);
+  /* ---------------- 摘星轨迹（源自原版 wishFlight：星从水面升起，盘旋飞向树冠） ---------------- */
+  const wishFlight = (() => {
+    const group = new T.Group();
+    const clock = { value: 0 };
+    scene.add(group);
+    const shader = (vertexShader, fragmentShader) =>
+      new T.ShaderMaterial({
+        uniforms: { clock },
+        vertexShader,
+        fragmentShader,
+        transparent: true,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        depthTest: true,
+      });
+    const path = `
+    uniform float clock;
+    vec3 flight(float t){
+      float u=clamp((t-16.)/3.9,0.,1.);
+      float k=u*(1.+u-u*u);
+      float a=12.56637*k;
+      float r=(1.33+.89*smoothstep(0.,.115,u))*pow(max(0.,1.-k),.88);
+      float y=-.22+5.67*k+.52*sin(3.14159265*u)*exp(-4.*u);
+      return vec3(sin(a)*r,y,cos(a)*r);
+    }
+    float fade(){return smoothstep(12.,13.8,clock)*(1.-smoothstep(19.9,20.34,clock));}
+  `;
+    const star = new T.Mesh(
+      new T.PlaneGeometry(1, 1),
+      shader(
+        path +
+          `
+    varying vec2 q; varying float power;
+    void main(){
+      float rise=smoothstep(15.95,16.21,clock);
+      float pulse=exp(-pow(abs(clock-16.)*5.,2.))+exp(-pow(abs(clock-19.9)*6.,2.));
+      float size=(.93+.06*sin(clock*5.)+.45*pulse)*(.68+.32*rise);
+      vec4 p=modelViewMatrix*vec4(flight(clock),1.);
+      p.xy+=position.xy*size*vec2(1.,mix(.58,1.13,rise));
+      float a=.16*sin(clock*3.)+.12*rise;
+      q=mat2(cos(a),sin(a),-sin(a),cos(a))*position.xy*2.;
+      q.x+=(1.-rise)*.044*sin(51.*q.y+clock*8.);
+      power=fade()*(.56+.44*rise+.65*pulse);
+      gl_Position=projectionMatrix*p;
+    }`,
+        `
+    varying vec2 q; varying float power;
+    void main(){
+      vec2 p=abs(q); float r=length(q);
+      float d=max(p.x,p.y)+3.9*min(p.x,p.y);
+      float facet=(1.-smoothstep(.38,.42,d))*(.96+.45*sign(q.x*q.y)*sign(p.y-p.x));
+      float rays=exp(-65.*min(p.x,p.y)-4.*r);
+      float core=exp(-115.*r*r);
+      vec3 light=vec3(1.,.56,.15)*(.73*exp(-9.*r*r)+.91*rays)
+        +vec3(1.,.83,.61)*facet+vec3(2.8,2.3,2.5)*core;
+      gl_FragColor=vec4(light,power*(1.-smoothstep(.8,1.,r)));
+    }`,
+      ),
+    );
+    star.frustumCulled = false;
+    star.renderOrder = 11;
+    group.add(star);
+    const count = 3600,
+      data = new Float32Array(count * 3);
+    let seed = 1928;
+    const random2 = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    for (let j = 0; j < count; j++) data.set([j, random2(), random2()], j * 3);
+    const geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.BufferAttribute(data, 3));
+    const glints = new T.Points(
+      geo,
+      shader(
+        path +
+          `
+    varying vec3 color;
+    void main(){
+      float id=position.x, h=position.y, k=position.z;
+      float a=6.283185*h, age=clock-16.;
+      float gain=0.,size=.015+.04*k*k;
+      vec3 p=flight(16.);
+      if(id<2050.){
+        bool spine=id<900.;
+        float f=spine?floor(id/3.)/300.:h;
+        float t=clock-f*(spine?.72:1.04);
+        p=flight(t);
+        float theta=spine?2.0944*mod(id,3.)+f*8.+clock*3.:k*56.;
+        float w=spine?.046*f:.21*f*fract(k*321.);
+        p+=vec3(cos(theta)*w,sin(theta)*w-(spine?0.:.22*f*f),w*sin(theta*2.));
+        gain=smoothstep(16.,16.16,t)*pow(1.-f,1.32)*(spine?.55:.8*k);
+        gain*=1.-smoothstep(19.82,19.96,t);
+        if(spine)size=.031;
+      }else if(id<2650.){
+        float s=age-.13*fract(97.*k);
+        float r=s*(.27+1.15*h);
+        p+=vec3(cos(41.*a)*r,s*(.45+2.5*k-3.55*s),sin(41.*a)*r);
+        gain=step(0.,s)*smoothstep(-.22,-.14,p.y)*(.25+.88*k);
+      }else{
+        float s=clock-(id<2990.?12.62:id<3300.?15.99:16.22);
+        float r=.04+1.04*s+.035*k;
+        p+=vec3(cos(a)*r,.006+.008*k,sin(a)*r);
+        gain=smoothstep(0.,.16,s)*(1.-smoothstep(.2,1.54,s))*(.16+.47*k);
+        size*=.83;
+      }
+      vec4 mv=modelViewMatrix*vec4(p,1.);
+      gl_Position=projectionMatrix*mv;
+      if(gain<.001)gl_Position=vec4(2.,2.,2.,1.);
+      gl_PointSize=clamp(size*1230./max(.1,-mv.z),1.3,12.);
+      color=mix(vec3(1.,.51,.06),vec3(1.,.87,.74),k)*gain;
+    }`,
+        `
+    varying vec3 color;
+    void main(){vec2 p=gl_PointCoord-.5;gl_FragColor=vec4(color,exp(-16.*dot(p,p)));}
+  `,
+      ),
+    );
+    glints.frustumCulled = false;
+    glints.renderOrder = 10;
+    group.add(glints);
+    return {
+      tick(t) {
+        const u = t % 26;
+        clock.value = u;
+        group.visible = u >= 12 && u < 21;
+      },
+      state: () => ({ visible: group.visible, u: clock.value }),
+    };
+  })();
+
+  /* ---------------- 湖面涟漪（源自原版 shimmer） ---------------- */
+  const shimmer = (() => {
+    let seed = 251225;
+    const rand2 = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
+    const n = 1200, pos = new Float32Array(n * 3), attr = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const a = rand2() * Math.PI * 2, r = 0.12 + 3.65 * Math.pow(rand2(), 0.68);
+      pos.set([Math.cos(a) * r, -0.215 + rand2() * 0.009, Math.sin(a) * r], i * 3);
+      attr.set([rand2(), rand2(), rand2()], i * 3);
+    }
     const g = new T.BufferGeometry();
     g.setAttribute('position', new T.BufferAttribute(pos, 3));
-    g.setAttribute('color', new T.BufferAttribute(col, 3));
-    g.setAttribute('size', new T.BufferAttribute(sz, 1));
-    const cv = document.createElement('canvas');
-    cv.width = cv.height = 64;
-    const ctx = cv.getContext('2d');
-    const gr = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gr.addColorStop(0, 'rgba(255,255,255,1)');
-    gr.addColorStop(0.25, 'rgba(255,235,180,0.9)');
-    gr.addColorStop(1, 'rgba(255,210,120,0)');
-    ctx.fillStyle = gr;
-    ctx.fillRect(0, 0, 64, 64);
-    const mat = new T.ShaderMaterial({
-      uniforms: { map: { value: new T.CanvasTexture(cv) }, scale: { value: 1 } },
-      transparent: true, depthTest: false, depthWrite: false, blending: T.AdditiveBlending,
-      vertexShader: `
-  attribute float size; attribute vec3 color;
-  uniform float scale;
-  varying vec3 v;
-  void main(){
-    gl_Position = vec4(position.xy, 0., 1.);
-    gl_PointSize = size * scale;
-    v = color;
-  }`,
-      fragmentShader: `
-  uniform sampler2D map;
-  varying vec3 v;
-  void main(){ gl_FragColor = vec4(v, 1.) * texture2D(map, gl_PointCoord); }`,
-    });
-    const points = new T.Points(g, mat);
-    points.frustumCulled = false;
-    points.renderOrder = 9;
-    points.visible = false;
-    camera.add(points);
-    const history = [];
-    const base = new T.Vector3();
-    let t0 = -99, dur = 4.2, next = 9;
-    return {
-      tick(now) {
-        if (now > next) { t0 = now; next = now + 11 + random() * 7; }
-        const u = (now - t0) / dur;
-        if (u < 0 || u > 1.15) { history.length = 0; points.visible = false; return; }
-        camera.updateMatrixWorld();
-        base.set(0, 5.5, 0).project(camera);
-        if (base.z > 1) { points.visible = false; return; }
-        points.visible = true;
-        const uu = Math.min(u, 1);
-        const fade = u > 1 ? 1 - smooth((u - 1) / 0.15, 0, 1) : 1;
-        const dx = Math.sin(uu * Math.PI * 0.5) * 0.42 * Math.min(camera.aspect, 1.2);
-        const dy = 0.38 * Math.pow(uu, 0.75);
-        const hx = (base.x + dx) / Math.max(camera.aspect, 0.76);
-        const hy = base.y + dy;
-        history.unshift([hx, hy]);
-        if (history.length > N) history.pop();
-        for (let i = 0; i < N; i++) {
-          const h = history[i] || history[history.length - 1];
-          pos[i * 3] = h[0];
-          pos[i * 3 + 1] = h[1];
-          pos[i * 3 + 2] = 0;
-          const f = i / N;
-          const bright = (1 - f) * (i === 0 ? 2.0 : 1.1) * fade;
-          col[i * 3] = 1.0 * bright;
-          col[i * 3 + 1] = 0.87 * bright;
-          col[i * 3 + 2] = 0.56 * bright;
-          sz[i] = i === 0 ? 14 : 10 * (1 - f) + 2.5;
-        }
-        g.attributes.position.needsUpdate = true;
-        g.attributes.color.needsUpdate = true;
-        g.attributes.size.needsUpdate = true;
-        mat.uniforms.scale.value = clamp(1400 / canvas.width, 0.9, 1.6);
+    g.setAttribute('aSeed', new T.BufferAttribute(attr, 3));
+    const m = new T.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uDpr: { value: min(2, devicePixelRatio || 1) },
       },
-      state: () => ({ t0, next, visible: points.visible, baseY: base.y, baseX: base.x, head: history[0] || null }),
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      vertexShader: `
+      uniform float uTime,uDpr;
+      attribute vec3 aSeed;
+      varying vec4 vGlow;
+      float ring(float d,float w){return exp(-d*d/(w*w));}
+      void main(){
+        float t=uTime-12., r=length(position.xz), p=aSeed.x*6.283185;
+        float d=r+.035*sin(p+t*2.);
+        float wave=ring(d-t*.94,.21)+.68*ring(d-(t-1.35)*1.02,.16);
+        wave+=.55*ring(d-(t-2.7)*1.08,.14);
+        float q=max(t-4.,0.);
+        float wake=step(4.,t)*(ring(d-q*1.55,.19)+.58*ring(d-(q-.48)*1.38,.15));
+        float fade=smoothstep(0.,.32,t)*(1.-smoothstep(5.3,7.,t));
+        float glow=(wave*.72+wake*exp(-q*.38))*fade*(.48+.52*aSeed.y);
+        glow*=.76+.24*sin(p+t*(2.4+aSeed.z*2.));
+        vec4 mv=modelViewMatrix*vec4(position,1.);
+        gl_Position=projectionMatrix*mv;
+        gl_PointSize=uDpr*(1.25+1.55*aSeed.z+glow*.65)*10./max(1.,-mv.z);
+        vGlow=vec4(mix(vec3(.93,.68,.24),vec3(.76,.81,.94),aSeed.x),glow*.62);
+      }`,
+      fragmentShader: `
+      varying vec4 vGlow;
+      void main(){
+        float d=length(gl_PointCoord-.5)*2.;
+        gl_FragColor=vec4(vGlow.rgb,vGlow.a*exp(-3.8*d*d)*(1.-smoothstep(.72,1.,d)));
+      }`,
+    });
+    const dust = new T.Points(g, m);
+    dust.visible = false;
+    scene.add(dust);
+    return {
+      tick(t) {
+        const u = t % 26;
+        dust.visible = u >= 12 && u < 19;
+        m.uniforms.uTime.value = u;
+        m.uniforms.uDpr.value = min(2, devicePixelRatio || 1);
+      },
+    };
+  })();
+
+  /* ---------------- 环绕光带（源自原版 orbitLight：玫瑰星盘） ---------------- */
+  const orbitLight = (() => {
+    const group = new T.Group();
+    group.position.y = 2.64;
+    const uniforms = { t: { value: 0 }, open: { value: 0 }, pulse: { value: 0 }, px: { value: 1 } };
+    const common = { uniforms, transparent: true, depthWrite: false, blending: T.AdditiveBlending };
+    function attach(obj) { obj.frustumCulled = false; group.add(obj); }
+    const shared = `
+    uniform float t, open, pulse, px;
+    const float TAU=6.2831853;
+    vec3 rose(float h) {return mix(vec3(.05,.68,.65),vec3(1.,.89,.64),h);}
+    mat2 spin(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
+  `;
+    let seed = 287;
+    const rand3 = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const data = [];
+    for (let j = 0; j < 6; j++) {
+      const n = j < 4 ? 2400 : 3000;
+      for (let i = 0; i < n; i++) data.push(i / n, j, rand3());
+    }
+    const rings = new T.BufferGeometry();
+    rings.setAttribute('position', new T.Float32BufferAttribute(data, 3));
+    attach(
+      new T.Points(
+        rings,
+        new T.ShaderMaterial({
+          ...common,
+          vertexShader:
+            shared +
+            `
+      varying vec3 c;
+      void main(){
+        float u=position.x,j=position.y,h=position.z;
+        float inner=step(1.5,j)-step(3.5,j);
+        float dust=step(3.5,j);
+        float tail=exp(-u*9.);
+        float a=t*(1.43-inner*2.65)+j*2.13-u*TAU;
+        float r=2.42-.72*inner+.055*mod(j,2.)+.032*sin(a*3.+t);
+        r+=dust*(h-.5)*.31;
+        vec3 p=vec3(r*cos(a),.115*sin(2.*a+t)+dust*.12*cos(h*140.),r*sin(a));
+        p.yz=spin(.21-inner*.59)*p.yz;
+        p.xy=spin(-.19+.33*inner)*p.xy;
+        p*=.52+.48*open;
+        vec4 mv=modelViewMatrix*vec4(p,1.);
+        gl_Position=projectionMatrix*mv;
+        float hot=exp(-u*360.);
+        float glint=pow(.5+.5*cos(h*134.+t*4.),20.);
+        gl_PointSize=clamp(px*(1.95+.87*h+hot*9.+dust*glint*2.4),1.,20.);
+        float gain=mix(.31+.88*tail+.16*pow(.5+.5*cos(5.*a+t),5.),.036+.33*glint,dust);
+        c=rose(.16+.53*tail+.25*h)*open*open*(gain+hot*.7)*(1.-.38*inner);
+      }`,
+          fragmentShader: `varying vec3 c;void main(){vec2 q=gl_PointCoord-.5;gl_FragColor=vec4(c*exp(-16.*dot(q,q)),1.);}`,
+        }),
+      ),
+    );
+    const shards = new T.OctahedronGeometry(1, 0);
+    const mesh = new T.InstancedMesh(
+      shards,
+      new T.ShaderMaterial({
+        ...common,
+        side: T.DoubleSide,
+        forceSinglePass: true,
+        vertexShader:
+          shared +
+          `
+      attribute vec4 grain;
+      varying vec3 c;
+      void main(){
+        float a=grain.x*TAU,h=grain.y,v=grain.z,s=grain.w;
+        float spread=smoothstep(0.,1.,clamp((open-.24*h)*1.32,0.,1.));
+        float phase=a+t*(.35+.75*h)+1.55*spread;
+        float radius=(.31+2.12*sqrt(v))*spread;
+        vec3 hub=vec3(radius*cos(phase),(.5-h)*1.54*spread,radius*sin(phase));
+        vec3 p=position*vec3(.35,1.,.23)*(.014+.112*pow(s,4.))*spread;
+        vec3 n=normal;
+        float roll=t*(1.+h)+a;
+        p.xy=spin(roll)*p.xy;n.xy=spin(roll)*n.xy;
+        p.yz=spin(phase)*p.yz;n.yz=spin(phase)*n.yz;
+        vec4 mv=modelViewMatrix*vec4(p+hub,1.);
+        gl_Position=projectionMatrix*mv;
+        float light=abs(dot(normalize(normalMatrix*n),normalize(vec3(-.45,.55,.74))));
+        c=rose(.13+.68*light)*(.16+.48*light+.9*pow(light,12.))*spread*spread;
+      }`,
+        fragmentShader: `varying vec3 c;void main(){gl_FragColor=vec4(c,1.);}`,
+      }),
+      340,
+    );
+    const grains = Float32Array.from({ length: mesh.count * 4 }, rand3);
+    shards.setAttribute('grain', new T.InstancedBufferAttribute(grains, 4));
+    attach(mesh);
+    attach(
+      new T.Mesh(
+        new T.PlaneGeometry(2, 2),
+        new T.ShaderMaterial({
+          ...common,
+          vertexShader:
+            shared +
+            `
+      varying vec2 q;
+      void main(){
+        q=position.xy;
+        vec4 p=modelViewMatrix*vec4(0.,0.,0.,1.);
+        p.xy+=q*(1.35+.8*pulse);
+        gl_Position=projectionMatrix*p;
+      }`,
+          fragmentShader:
+            shared +
+            `
+      varying vec2 q;
+      void main(){
+        vec2 a=abs(q);
+        float r=length(q);
+        float gem=1.-smoothstep(.065,.073,a.x*1.52+a.y*.71);
+        float halo=.62*exp(-6.3*r)+1.2*exp(-25.*r);
+        float rays=exp(-100.*a.y-4.*a.x)+.76*exp(-154.*a.x-6.*a.y);
+        vec2 d=abs(spin(.7854)*q);
+        rays+=.28*exp(-112.*min(d.x,d.y)-7.*r);
+        vec3 c=rose(.07)*halo+rose(.5)*rays+vec3(1.,.82,.95)*gem*2.;
+        gl_FragColor=vec4(c*open*open*(.82+.63*pulse)*(1.-smoothstep(.7,1.,r)),1.);
+      }`,
+        }),
+      ),
+    );
+    scene.add(group);
+    return {
+      tick(t) {
+        uniforms.open.value = smooth(t, 4.5, 7.5);
+        uniforms.t.value = t;
+        uniforms.pulse.value = exp(-Math.pow(((t % 26) - 9.6) / 0.28, 2));
+        uniforms.px.value = min(1.7, max(0.85, (innerHeight || 800) / 800));
+      },
+    };
+  })();
+
+  /* ---------------- 手写星光寄语（源自原版 starWriting，贺卡模式专用） ---------------- */
+  const starWriting = (() => {
+    const script = {
+      M: [67, 'M-10 -22 C-25 -12 -13 -3 1 -22 S19 -60 18 -46 C17 -32 9 3 1 2 C-8 1 21 -40 32 -48 C38 -52 31 -10 29 -2 C34 -16 49 -46 58 -51 C66 -55 41 14 67 -9'],
+      e: [23, 'M0 -9 C19 -13 17 -28 8 -21 C-3 -13 0 14 23 -9'],
+      r: [24, 'M0 -9 Q10 -22 9 -24 C7 -31 2 -20 13 -21 Q20 -22 18 -18 C10 1 16 3 24 -9'],
+      y: [29, 'M0 -9 Q10 -32 8 -19 C5 -4 5 11 23 -20 L22 -22 C21 9 15 34 5 28 C-4 22 20 5 29 -9'],
+      C: [49, 'M37 -31 C54 -45 43 -65 17 -44 C-10 -21 -1 21 33 -4 C60 -23 21 -12 14 1'],
+      h: [32, 'M0 -9 C26 -30 21 -66 13 -45 C9 -36 6 -12 4 0 C10 -13 28 -37 23 -12 C21 1 25 3 32 -9'],
+      i: [16, 'M0 -9 Q14 -34 8 -15 C5 -3 8 5 16 -9', 'M11 -31 l.3 -1.4'],
+      s: [23, 'M0 -9 Q15 -30 12 -23 C7 -18 24 -6 11 -1 C3 2 0 -5 5 -4 Q16 0 23 -9'],
+      t: [18, 'M0 -9 L13 -37 C8 -22 1 15 18 -9', 'M-1 -24 Q16 -26 23 -25'],
+      m: [46, 'M0 -9 C11 -31 9 -18 5 0 C18 -30 26 -28 20 -1 C30 -25 42 -31 37 -12 Q34 8 46 -9'],
+      a: [30, 'M0 -9 C10 -30 24 -22 17 -17 C13 -33 -5 -3 7 0 Q13 2 21 -21 C19 -10 18 6 30 -9'],
+      ' ': [24],
+    };
+    const ease = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+    function strokes() {
+      const points = [];
+      let x = 0, len = 0;
+      for (const char of 'Merry Christmas') {
+        const [width, ...paths] = script[char];
+        for (const path of paths) {
+          const el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          el.setAttribute('d', path);
+          const L = el.getTotalLength(), n = Math.ceil(L / 1.25);
+          for (let j = 0; j <= n; j++) {
+            const pt = el.getPointAtLength((L * j) / n), prev = points.at(-1);
+            const a = x + pt.x - 0.24 * pt.y, b = pt.y - 0.027 * x;
+            const d = prev ? Math.hypot(a - prev.x, b - prev.y) : 0;
+            if (j === 0 && d > 2) len += Math.min(22, d * 0.56);
+            else len += d;
+            points.push({ x: a, y: b, l: len, move: j === 0, w: 1.15 + 2.25 * ease(0.13 + (0.8 * (b - (prev?.y ?? b))) / Math.max(0.01, d)) });
+          }
+        }
+        x += width;
+      }
+      return { points, len, width: x + 21 };
+    }
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'position:fixed;inset:0;pointer-events:none;width:100%;height:100%;z-index:2';
+    canvas.setAttribute('aria-hidden', 'true');
+    document.body.append(canvas);
+    const ctx = canvas.getContext('2d');
+    const { points, len, width } = strokes();
+    let active = false, greeting = '', from = '';
+    const tip = new T.Vector3();
+    const anchor = { x: 0, y: 0 };
+    const T_START = 6.4, T_WRITE = 2.7;
+    let L = { W: 0, H: 0, slim: true, scale: 1, x0: 0, base: 0, cx: 0 };
+    function drive(time) {
+      if (!active) return;
+      const W = innerWidth, H = innerHeight, dpr = min(2, devicePixelRatio || 1);
+      if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(H * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      const slim = W / H < 1.21;
+      const span = Math.min(W * (slim ? 0.8 : 0.44), H * (slim ? 0.6 : 1.15));
+      const scale = span / width;
+      const cx = W * 0.5;
+      const x0 = cx - span / 2 + 17 * scale;
+      const base = H * (slim ? 0.155 : 0.3) + 19 * scale;
+      L = { W, H, slim, scale, x0, base, cx };
+      camera.updateMatrixWorld();
+      tip.set(0, 5.5, 0).project(camera);
+      anchor.x = (tip.x + 1) * 0.5 * W;
+      anchor.y = (1 - tip.y) * 0.5 * H;
+      const pathPoint = (t2) => {
+        const f = (t2 - T_START) / T_WRITE;
+        if (f < 0) {
+          const p = ease((t2 - (T_START - 0.7)) / 0.7), q = 1 - p;
+          return {
+            x: anchor.x * q + (x0 + points[0].x * scale) * p + W * (slim ? -0.05 : 0.03) * Math.sin(Math.PI * p),
+            y: anchor.y * q + (base + points[0].y * scale) * p - H * (slim ? 0.01 : 0.05) * Math.sin(Math.PI * p),
+            index: 0,
+          };
+        }
+        const u = Math.min(1, f) * len;
+        let lo = 0, hi = points.length - 1;
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if (points[mid].l > u) hi = mid;
+          else lo = mid;
+        }
+        const a = points[lo], b = points[hi];
+        const v = (u - a.l) / Math.max(0.0001, b.l - a.l);
+        return { x: x0 + scale * (a.x + v * (b.x - a.x)), y: base + scale * (a.y + v * (b.y - a.y)), index: hi };
+      };
+      const tipPt = pathPoint(Math.min(time, T_START + T_WRITE + 0.4));
+      /* 已写出的笔画 */
+      ctx.save();
+      ctx.translate(x0, base);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = '#fff2f7';
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      for (let j = 0; j < tipPt.index; j++) {
+        const a = points[j];
+        const r = Math.max(0.68 / scale, a.w * 0.58);
+        ctx.moveTo(a.x + r, a.y);
+        ctx.arc(a.x, a.y, r, 0, 2 * Math.PI);
+      }
+      ctx.shadowBlur = 7 * dpr;
+      ctx.shadowColor = '#ffbe59bb';
+      ctx.fill();
+      ctx.restore();
+      /* 笔尖星辉与收尾星光 */
+      if (time < T_START + T_WRITE + 0.4) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const shine = ease((time - (T_START - 0.7)) / 0.09) * (1 - ease((time - (T_START + T_WRITE + 0.05)) / 0.35));
+        const size = Math.min(19, Math.max(10, span * 0.034));
+        for (let j = 1; j < 76; j++) {
+          const k = j / 76, at = time - k * (time < T_START + 0.05 ? 0.24 : 0.15);
+          if (at < T_START - 0.7) continue;
+          const p = pathPoint(at);
+          ctx.fillStyle = '#ffb0d2';
+          ctx.globalAlpha = shine * (1 - k) * (0.48 + 0.32 * Math.sin(j * 11 + time * 42));
+          ctx.beginPath();
+          ctx.arc(p.x + size * k * 0.48 * Math.cos(j * 3.72), p.y + size * k * 0.66 * Math.sin(j * 2.36), 0.48 + 1.11 * (1 - k), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.translate(tipPt.x, tipPt.y);
+        ctx.globalAlpha = shine;
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 1.95);
+        g.addColorStop(0, '#ffe7ee');
+        g.addColorStop(0.2, '#ffbd697f');
+        g.addColorStop(1, '#ffad5400');
+        ctx.fillStyle = g;
+        ctx.fillRect(-2 * size, -2 * size, 4 * size, 4 * size);
+        ctx.fillStyle = '#fffaff';
+        for (let k = 0; k < 4; k++) {
+          ctx.rotate(Math.PI / 2);
+          ctx.beginPath();
+          ctx.moveTo(-1.7, 0);
+          ctx.lineTo(0, size * (1 + 0.21 * Math.sin(21 * time)));
+          ctx.lineTo(1.7, 0);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      /* 祝福语 + 署名 */
+      if (time > T_START + T_WRITE - 0.25) {
+        const lines = greeting.trim().split(/\r?\n/).filter((l) => l.trim() !== '');
+        if (lines.length === 1 && Array.from(lines[0]).length > 20) {
+          const text = Array.from(lines[0]), mid = Math.ceil(text.length / 2);
+          lines.splice(0, 1, text.slice(0, mid).join(''), text.slice(mid).join(''));
+        }
+        ctx.save();
+        const fs = Math.max(11, Math.min(43, span * 0.052));
+        ctx.font = '400 ' + fs + 'px "Songti SC","Noto Serif CJK SC",serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffedbd';
+        ctx.shadowColor = '#ffbc64';
+        ctx.shadowBlur = 6 * dpr;
+        if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+        const chars = Math.max(1, ...lines.map((l) => Math.min(20, Array.from(l).length)));
+        if ('letterSpacing' in ctx)
+          ctx.letterSpacing = Math.max(0, Math.min(fs * 0.19, (span * 0.95) / chars - fs)) + 'px';
+        lines.forEach((line, j) => {
+          line = Array.from(line).slice(0, 20).join('');
+          const f = ease((time - (T_START + T_WRITE - 0.25) - j * 0.16) / 0.42);
+          ctx.globalAlpha = f;
+          ctx.fillText(line, cx, base + 30 * scale + fs * (1 + j * 1.52) + 5 * (1 - f), span * 0.96);
+        });
+        ctx.restore();
+        if (from) {
+          ctx.save();
+          ctx.font = '400 ' + fs * 0.62 + 'px "Songti SC","Noto Serif CJK SC",serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#ffe2b0cc';
+          ctx.shadowColor = '#ffbc64';
+          ctx.shadowBlur = 4 * dpr;
+          const f = ease((time - (T_START + T_WRITE + 0.3)) / 0.6);
+          ctx.globalAlpha = f * 0.9;
+          ctx.fillText('—— ' + from, cx, base + 30 * scale + fs * (1 + lines.length * 1.52) + 6, span);
+          ctx.restore();
+        }
+      }
+    }
+    return {
+      show(g, f) { greeting = g; from = f; active = true; },
+      hide() {
+        active = false;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      },
+      state: () => ({ active, greeting, from }),
+      drive,
     };
   })();
 
@@ -972,25 +1409,14 @@
 
   /* ---------------- 贺卡播放（预览 / 接收） ---------------- */
   let cardState = null;
-  const cardText = $('cardText'), cardTextLines = $('cardTextLines'), cardFrom = $('cardFrom');
   const photoStage = $('photoStage');
   const cardPhoto = $('cardPhoto'), dotsEl = $('dots');
   function enterCard(gift) {
-    cardState = { lines: gift.message.split('\n').filter((l) => l.trim() !== ''), from: gift.from, photos: gift.photos, idx: -1, spans: [] };
-    cardTextLines.innerHTML = '';
-    cardState.lines.forEach((line) => {
-      const s = document.createElement('span');
-      s.className = 'line';
-      s.textContent = line;
-      cardTextLines.appendChild(s);
-      cardState.spans.push(s);
-    });
-    cardFrom.textContent = cardState.from ? '—— ' + cardState.from : '';
-    cardFrom.style.display = cardState.from ? '' : 'none';
-    cardFrom.className = '';
+    cardState = { from: gift.from, photos: gift.photos, idx: -1 };
     dotsEl.innerHTML = cardState.photos.map(() => '<i></i>').join('');
     photoStage.classList.remove('show');
     cardPhoto.style.opacity = 0;
+    starWriting.show(gift.message, gift.from);
     document.body.classList.add('card-mode');
     document.title = '我为你摘了一颗星 · NOËL';
     t = 0;
@@ -998,6 +1424,7 @@
   function exitCard() {
     if (!cardState) return;
     cardState = null;
+    starWriting.hide();
     document.body.classList.remove('card-mode');
     photoStage.classList.remove('show');
     document.title = '星尘圣诞夜 · 我为你摘了一颗星';
@@ -1006,10 +1433,8 @@
   function cardTick() {
     if (!cardState) return;
     const c = cardState;
-    c.spans.forEach((el, i) => el.classList.toggle('on', t > 4.4 + i * 0.5));
-    cardFrom.classList.toggle('on', t > 5.6);
     if (c.photos.length) {
-      const t0 = 7.2, per = 4.6;
+      const t0 = 11.5, per = 4.6;
       if (t > t0) {
         photoStage.classList.add('show');
         const u = (t - t0) / per;
@@ -1120,12 +1545,15 @@
 
     snowUniforms.t.value = t;
     snowUniforms.scale.value = min(1.45, innerHeight / 760);
-    gndUniforms.t.value = t;
+    lakeUniforms.time.value = t % 26;
     skyUniforms.t.value = t;
     star.tick(spin);
     motes.tick(t);
     comets.tick(t);
-    wishStar.tick(t);
+    wishFlight.tick(t);
+    shimmer.tick(t);
+    orbitLight.tick(t);
+    starWriting.drive(t);
     fireworks.tick(dt);
     cardTick();
     renderer.render(scene, camera);
@@ -1164,7 +1592,7 @@
     photos,
     comet: () => comets.launch(t),
     cometInfo: () => ({ t, ...comets.state() }),
-    wishInfo: () => ({ t, ...wishStar.state() }),
+    sw: () => starWriting.state(),
     info: () => ({ points: renderer.info.render.points, calls: renderer.info.render.calls }),
     state: () => ({
       t, paused,
