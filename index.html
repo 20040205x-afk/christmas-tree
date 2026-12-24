@@ -1326,7 +1326,7 @@ vec3 nebula(vec2 uv,float phase,float k){
     let seed = 17734;
     const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
     const xyz = [], params = [], orbit = [];
-    const S = 1.6;
+    const S = 1.75;
     function dot(x, y, z, brightness, size, kind) {
       xyz.push(x, y, z);
       params.push(rnd(), brightness, size, kind);
@@ -1392,7 +1392,7 @@ vec3 nebula(vec2 uv,float phase,float k){
     g.setAttribute('position', new T.Float32BufferAttribute(xyz, 3));
     g.setAttribute('spec', new T.Float32BufferAttribute(params, 4));
     g.setAttribute('orbit', new T.Float32BufferAttribute(orbit, 3));
-    const uniforms = { phase: { value: 0 }, spread: { value: 1 }, res: { value: 900 }, exposure: { value: 1 }, gain: { value: 1.5 }, focus: { value: 0 } };
+    const uniforms = { phase: { value: 0 }, spread: { value: 1 }, res: { value: 900 }, exposure: { value: 1 }, gain: { value: 2.0 }, focus: { value: 0 } };
     const mat = new T.ShaderMaterial({
       uniforms, transparent: true, depthWrite: false, blending: T.AdditiveBlending,
       vertexShader: TREE_VS, fragmentShader: TREE_FS,
@@ -1721,11 +1721,11 @@ attribute vec3 seed;uniform bool finale,fromTree;uniform vec2 origin,center;unif
     const rand4 = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
     const layer = new T.Group();
     scene.add(layer);
-    layer.add(new T.HemisphereLight(0xfff9ef, 0x9baeee, 1.35));
+    layer.add(new T.HemisphereLight(0xfff9ef, 0x9baeee, 0.7));
     for (const [x, y, z, c, p] of [
-      [-4, 6, 4, 0xffebc7, 2.25],
-      [2, 3, -3, 0xc2efff, 3.2],
-      [3, 0, 4, 0xffe9c4, 1.1],
+      [-4, 6, 4, 0xffebc7, 1.2],
+      [2, 3, -3, 0xc2efff, 1.7],
+      [3, 0, 4, 0xffe9c4, 0.6],
     ]) {
       const l = new T.DirectionalLight(c, p);
       l.position.set(x, y, z);
